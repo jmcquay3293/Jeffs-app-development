@@ -1,0 +1,234 @@
+// ============================================================
+// Prisma Database Schema
+// This defines all the tables in the PostgreSQL database.
+// Run "pnpm db:migrate" to apply changes.
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ── Organization (one per practice/clinic) ───────────────────
+model Organization {
+  id            String   @id @default(uuid())
+  name          String
+  // The FHIR endpoint URL for their EMR system
+  // Example: "https://fhir.epic.com/interconnect-fhir-oauth/api/FHIR/R4"
+  fhirBaseUrl   String?  @map("fhir_base_url")
+  // The OAuth2 client ID registered with their EMR
+  smartClientId String?  @map("smart_client_id")
+  planTier      String   @default("starter") @map("plan_tier")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  users          User[]
+  patients       Patient[]
+  appointments   Appointment[]
+  threads        Thread[]
+  messages       Message[]
+  auditLogs      AuditLog[]
+  fhirConnection FhirConnection?
+  routePlans     RoutePlan[]
+
+  @@map("organizations")
+}
+
+// ── User (providers, admins) ──────────────────────────────────
+model User {
+  id          String   @id @default(uuid())
+  orgId       String   @map("org_id")
+  // Cognito user pool subject ID (links to AWS authentication)
+  cognitoSub  String   @unique @map("cognito_sub")
+  // Encrypted PHI: email stored AES-256-GCM encrypted
+  emailEncrypted String @map("email_encrypted")
+  role        String   // "provider" | "admin" | "patient"
+  firstName   String   @map("first_name")
+  lastName    String   @map("last_name")
+  specialty   String?
+  // Encrypted: professional license number
+  licenseNumberEncrypted String? @map("license_number_encrypted")
+  isActive    Boolean  @default(true) @map("is_active")
+  lastLoginAt DateTime? @map("last_login_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  org          Organization  @relation(fields: [orgId], references: [id])
+  appointments Appointment[]
+  auditLogs    AuditLog[]    @relation("actor")
+  sentMessages Message[]     @relation("sender")
+
+  @@index([orgId])
+  @@index([cognitoSub])
+  @@map("users")
+}
+
+// ── Patient ───────────────────────────────────────────────────
+// We store minimal data here — full chart lives in the EMR.
+// We cache enough for scheduling and routing.
+model Patient {
+  id           String   @id @default(uuid())
+  orgId        String   @map("org_id")
+  // The patient's ID in the connected EMR's FHIR server
+  fhirPatientId String  @map("fhir_patient_id")
+  // Encrypted PHI fields
+  mrnEncrypted         String? @map("mrn_encrypted")
+  displayNameEncrypted String  @map("display_name_encrypted")
+  timezone             String  @default("America/New_York")
+  // Encrypted: phone or email for patient messaging
+  preferredContactEncrypted String? @map("preferred_contact_encrypted")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  org          Organization  @relation(fields: [orgId], references: [id])
+  appointments Appointment[]
+
+  @@unique([orgId, fhirPatientId])
+  @@index([orgId])
+  @@map("patients")
+}
+
+// ── Appointment ───────────────────────────────────────────────
+// Cached from the EMR. We sync periodically via FHIR.
+model Appointment {
+  id                String   @id @default(uuid())
+  orgId             String   @map("org_id")
+  // The appointment's ID in the EMR (null if created natively)
+  fhirAppointmentId String?  @unique @map("fhir_appointment_id")
+  providerId        String   @map("provider_id")
+  patientId         String   @map("patient_id")
+  scheduledStart    DateTime @map("scheduled_start")
+  scheduledEnd      DateTime @map("scheduled_end")
+  visitType         String   @map("visit_type")
+  status            String   @default("scheduled")
+  // Encrypted: full street address
+  addressEncrypted  String   @map("address_encrypted")
+  // Approximate coordinates for routing (not exact — reduces PHI risk)
+  lat               Float?
+  lng               Float?
+  // Encrypted: clinical notes
+  visitNotesEncrypted String? @map("visit_notes_encrypted")
+  // Order in the day's optimized route (1 = first visit)
+  routeSequence     Int?     @map("route_sequence")
+  syncedAt          DateTime? @map("synced_at")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  org      Organization @relation(fields: [orgId], references: [id])
+  provider User         @relation(fields: [providerId], references: [id])
+  patient  Patient      @relation(fields: [patientId], references: [id])
+
+  @@index([orgId, providerId, scheduledStart])
+  @@index([orgId, patientId])
+  @@map("appointments")
+}
+
+// ── Message Thread ────────────────────────────────────────────
+model Thread {
+  id             String   @id @default(uuid())
+  orgId          String   @map("org_id")
+  // "provider_patient" or "provider_provider"
+  threadType     String   @map("thread_type")
+  // Array of user IDs participating in this thread
+  participantIds String[] @map("participant_ids")
+  lastMessageAt  DateTime? @map("last_message_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  org      Organization @relation(fields: [orgId], references: [id])
+  messages Message[]
+
+  @@index([orgId])
+  @@map("threads")
+}
+
+// ── Message ───────────────────────────────────────────────────
+model Message {
+  id          String   @id @default(uuid())
+  orgId       String   @map("org_id")
+  threadId    String   @map("thread_id")
+  senderId    String   @map("sender_id")
+  recipientId String?  @map("recipient_id")
+  // Encrypted: message body contains PHI
+  bodyEncrypted String @map("body_encrypted")
+  messageType   String @default("in_app") @map("message_type")
+  sentAt        DateTime @default(now()) @map("sent_at")
+  readAt        DateTime? @map("read_at")
+  deletedAt     DateTime? @map("deleted_at")
+
+  org    Organization @relation(fields: [orgId], references: [id])
+  thread Thread       @relation(fields: [threadId], references: [id])
+  sender User         @relation("sender", fields: [senderId], references: [id])
+
+  @@index([orgId, threadId, sentAt])
+  @@index([orgId, senderId])
+  @@map("messages")
+}
+
+// ── Audit Log (HIPAA required — append only, never delete) ────
+model AuditLog {
+  id           String   @id @default(uuid())
+  orgId        String   @map("org_id")
+  actorId      String   @map("actor_id")
+  actorIp      String   @map("actor_ip")
+  action       String
+  resourceType String   @map("resource_type")
+  resourceId   String?  @map("resource_id")
+  phiAccessed  Boolean  @default(false) @map("phi_accessed")
+  // Additional context stored as JSON
+  metadata     Json     @default("{}")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  org   Organization @relation(fields: [orgId], references: [id])
+  actor User         @relation("actor", fields: [actorId], references: [id])
+
+  // Note: No updatedAt — audit logs are immutable
+  @@index([orgId, createdAt])
+  @@index([orgId, actorId])
+  @@index([orgId, phiAccessed])
+  @@map("audit_logs")
+}
+
+// ── FHIR Connection (one per org) ────────────────────────────
+// Stores the encrypted OAuth tokens for the org's EMR connection
+model FhirConnection {
+  id                   String   @id @default(uuid())
+  orgId                String   @unique @map("org_id")
+  emrName              String   @map("emr_name") // e.g., "Epic", "Cerner"
+  // Encrypted OAuth tokens — never exposed via API
+  accessTokenEncrypted  String  @map("access_token_encrypted")
+  refreshTokenEncrypted String? @map("refresh_token_encrypted")
+  tokenExpiresAt       DateTime? @map("token_expires_at")
+  scopes               String[] // FHIR scopes granted
+  lastSyncAt           DateTime? @map("last_sync_at")
+  createdAt            DateTime @default(now()) @map("created_at")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  org Organization @relation(fields: [orgId], references: [id])
+
+  @@map("fhir_connections")
+}
+
+// ── Route Plan (daily optimized routes) ──────────────────────
+model RoutePlan {
+  id             String   @id @default(uuid())
+  orgId          String   @map("org_id")
+  providerId     String   @map("provider_id")
+  planDate       String   @map("plan_date") // YYYY-MM-DD
+  // Full route details stored as JSON
+  // Contains: [{appointmentId, sequence, lat, lng, estimatedArrival, ...}]
+  waypoints      Json
+  totalDistanceKm Float    @map("total_distance_km")
+  totalDriveMin  Int      @map("total_drive_min")
+  optimizedAt    DateTime @map("optimized_at")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  org Organization @relation(fields: [orgId], references: [id])
+
+  @@unique([orgId, providerId, planDate])
+  @@index([orgId, planDate])
+  @@map("route_plans")
+}

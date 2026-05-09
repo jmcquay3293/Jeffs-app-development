@@ -6,6 +6,7 @@
 // ============================================================
 
 import type { FastifyInstance } from "fastify";
+import type { SocketStream } from "@fastify/websocket";
 import { encryptForDb, decryptFromDb } from "@emr/crypto";
 
 export async function messagingRoutes(fastify: FastifyInstance) {
@@ -262,23 +263,24 @@ export async function messagingRoutes(fastify: FastifyInstance) {
   fastify.get(
     "/ws",
     { websocket: true, preHandler: [fastify.authenticate] },
-    (socket, request) => {
+    (connection: SocketStream, request) => {
       const { userId, orgId } = request.user;
       fastify.log.info(`WebSocket connected: user=${userId} org=${orgId}`);
+      const ws = connection.socket;
 
-      socket.on("message", (rawData) => {
+      ws.on("message", (rawData: Buffer | string) => {
         // Clients can send: { type: "ping" } to keep connection alive
         try {
           const data = JSON.parse(rawData.toString()) as { type?: string };
           if (data.type === "ping") {
-            socket.send(JSON.stringify({ type: "pong" }));
+            ws.send(JSON.stringify({ type: "pong" }));
           }
         } catch {
           // Ignore invalid messages
         }
       });
 
-      socket.on("close", () => {
+      ws.on("close", () => {
         fastify.log.info(`WebSocket disconnected: user=${userId}`);
       });
     }

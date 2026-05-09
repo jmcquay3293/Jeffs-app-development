@@ -5,6 +5,7 @@
 // ============================================================
 
 import type { FastifyInstance } from "fastify";
+import type { Prisma } from "@prisma/client";
 import { decryptFromDb } from "@emr/crypto";
 import type { Waypoint } from "@emr/types";
 
@@ -158,7 +159,7 @@ export async function routeOptimizationRoutes(fastify: FastifyInstance) {
           }
         }
       } catch (err) {
-        fastify.log.warn("NextBillion.ai call failed, using scheduled order", err);
+        fastify.log.warn({ err }, "NextBillion.ai call failed, using scheduled order");
         // Graceful fallback: use original scheduled order
       }
 
@@ -201,7 +202,7 @@ export async function routeOptimizationRoutes(fastify: FastifyInstance) {
           },
         },
         update: {
-          waypoints,
+          waypoints: waypoints as unknown as Prisma.InputJsonValue,
           totalDistanceKm,
           totalDriveMin,
           optimizedAt: new Date(),
@@ -210,7 +211,7 @@ export async function routeOptimizationRoutes(fastify: FastifyInstance) {
           orgId,
           providerId: userId,
           planDate: targetDate,
-          waypoints,
+          waypoints: waypoints as unknown as Prisma.InputJsonValue,
           totalDistanceKm,
           totalDriveMin,
           optimizedAt: new Date(),

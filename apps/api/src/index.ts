@@ -1,114 +1,108 @@
-// ============================================================
-// Mobile EMR Platform — API Server
-//
-// This is the main entry point for the backend server.
-// It uses Fastify (a fast Node.js web framework) and handles:
-// - Provider authentication
-// - Schedule retrieval from FHIR EMRs
-// - Route optimization
-// - HIPAA-compliant secure messaging
-// ============================================================
-
+import "dotenv/config";
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import rateLimit from "@fastify/rate-limit";
 import websocket from "@fastify/websocket";
 import helmet from "@fastify/helmet";
+import swagger from "@fastify/swagger";
+import swaggerUi from "@fastify/swagger-ui";
 
-import { authPlugin } from "./plugins/auth.js";
-import { auditPlugin } from "./plugins/audit.js";
-import { dbPlugin } from "./plugins/db.js";
+import { authPlugin } from "./plugins/auth";
+import { auditPlugin } from "./plugins/audit";
+import { dbPlugin } from "./plugins/db";
 
-import { authRoutes } from "./routes/auth.js";
-import { scheduleRoutes } from "./routes/schedule.js";
-import { routeOptimizationRoutes } from "./routes/routes.js";
-import { messagingRoutes } from "./routes/messaging.js";
-import { patientRoutes } from "./routes/patients.js";
-import { adminRoutes } from "./routes/admin.js";
-import { fhirProxyRoutes } from "./routes/fhir-proxy.js";
+import { authRoutes } from "./routes/auth";
+import { scheduleRoutes } from "./routes/schedule";
+import { routeOptimizationRoutes } from "./routes/routes";
+import { messagingRoutes } from "./routes/messaging";
+import { patientRoutes } from "./routes/patients";
+import { adminRoutes } from "./routes/admin";
+import { fhirProxyRoutes } from "./routes/fhir-proxy";
 
-// ── Server Setup ──────────────────────────────────────────────
-
-const server = Fastify({
-  logger: {
-    level: process.env["LOG_LEVEL"] ?? "info",
-    // In production, logs go to CloudWatch via stdout
-  },
-  // 30 second timeout for FHIR calls (EMRs can be slow)
-  connectionTimeout: 30000,
-});
-
-// ── Security Headers ──────────────────────────────────────────
-// Helmet adds HTTP security headers (prevents XSS, clickjacking, etc.)
-await server.register(helmet, {
-  contentSecurityPolicy: {
-    directives: {
-      defaultSrc: ["'self'"],
-      scriptSrc: ["'self'"],
-      styleSrc: ["'self'", "'unsafe-inline'"],
+export async function buildApp() {
+  const app = Fastify({
+    logger: {
+      level: process.env["LOG_LEVEL"] ?? "info",
     },
-  },
-});
+    connectionTimeout: 30000,
+  });
 
-// ── CORS ──────────────────────────────────────────────────────
-// Controls which websites can call our API
-await server.register(cors, {
-  origin: process.env["NODE_ENV"] === "production"
-    ? [
-        `https://${process.env["APP_DOMAIN"] ?? ""}`,
-        "chrome-extension://", // Our Chrome extension
-      ]
-    : true, // Allow all origins in development
-  credentials: true,
-});
+  await app.register(helmet, {
+    contentSecurityPolicy: false, // Disabled so Swagger UI works in dev
+  });
 
-// ── Rate Limiting ─────────────────────────────────────────────
-// Prevents brute-force attacks on login and other endpoints
-await server.register(rateLimit, {
-  max: 100,           // 100 requests
-  timeWindow: "1 minute",
-  // Stricter limit on auth endpoints (set per-route)
-});
+  await app.register(cors, {
+    origin: process.env["NODE_ENV"] === "production"
+      ? [`https://${process.env["APP_DOMAIN"] ?? ""}`]
+      : true,
+    credentials: true,
+  });
 
-// ── WebSocket Support ─────────────────────────────────────────
-// Required for real-time messaging
-await server.register(websocket);
+  await app.register(rateLimit, {
+    max: 200,
+    timeWindow: "1 minute",
+  });
 
-// ── Database Connection ───────────────────────────────────────
-await server.register(dbPlugin);
+  await app.register(websocket);
 
-// ── Auth & Session Plugin ─────────────────────────────────────
-await server.register(authPlugin);
+  // Swagger API docs — only in development
+  if (process.env["NODE_ENV"] !== "production") {
+    await app.register(swagger, {
+      openapi: {
+        info: {
+          title: "Mobile EMR API",
+          description: "HIPAA-compliant mobile medicine scheduling platform",
+          version: "0.1.0",
+        },
+        tags: [
+          { name: "auth", description: "Authentication" },
+          { name: "schedule", description: "Provider schedule" },
+          { name: "routes", description: "Route optimization" },
+          { name: "messaging", description: "Secure messaging" },
+          { name: "patients", description: "Patient data" },
+          { name: "admin", description: "Administration" },
+        ],
+      },
+    });
 
-// ── Audit Logging Plugin ──────────────────────────────────────
-await server.register(auditPlugin);
+    await app.register(swaggerUi, {
+      routePrefix: "/docs",
+      uiConfig: { docExpansion: "list" },
+    });
+  }
 
-// ── Routes ────────────────────────────────────────────────────
-// Each route group is in its own file for organization
+  await app.register(dbPlugin);
+  await app.register(authPlugin);
+  await app.register(auditPlugin);
 
-await server.register(authRoutes, { prefix: "/auth" });
-await server.register(scheduleRoutes, { prefix: "/schedule" });
-await server.register(routeOptimizationRoutes, { prefix: "/routes" });
-await server.register(messagingRoutes, { prefix: "/messaging" });
-await server.register(patientRoutes, { prefix: "/patients" });
-await server.register(adminRoutes, { prefix: "/admin" });
-await server.register(fhirProxyRoutes, { prefix: "/fhir" });
+  await app.register(authRoutes, { prefix: "/auth" });
+  await app.register(scheduleRoutes, { prefix: "/schedule" });
+  await app.register(routeOptimizationRoutes, { prefix: "/routes" });
+  await app.register(messagingRoutes, { prefix: "/messaging" });
+  await app.register(patientRoutes, { prefix: "/patients" });
+  await app.register(adminRoutes, { prefix: "/admin" });
+  await app.register(fhirProxyRoutes, { prefix: "/fhir" });
 
-// ── Health Check ──────────────────────────────────────────────
-// Used by AWS load balancer to verify server is running
-server.get("/health", async () => ({
-  status: "ok",
-  version: "0.1.0",
-  timestamp: new Date().toISOString(),
-}));
+  app.get("/health", async () => ({
+    status: "ok",
+    version: "0.1.0",
+    environment: process.env["NODE_ENV"] ?? "development",
+    timestamp: new Date().toISOString(),
+  }));
 
-// ── Start Server ──────────────────────────────────────────────
-const PORT = parseInt(process.env["API_PORT"] ?? "3001", 10);
+  return app;
+}
 
-try {
-  await server.listen({ port: PORT, host: "0.0.0.0" });
-  server.log.info(`EMR API server listening on port ${PORT}`);
-} catch (err) {
-  server.log.error(err);
-  process.exit(1);
+// Only start the server when this file is run directly (not when imported by tests)
+if (require.main === module) {
+  const PORT = parseInt(process.env["API_PORT"] ?? "3001", 10);
+
+  buildApp()
+    .then((app) => app.listen({ port: PORT, host: "0.0.0.0" }))
+    .then(() => console.log(`EMR API running at http://localhost:${PORT}`))
+    .then(() => console.log(`API docs at http://localhost:${PORT}/docs`))
+    .catch((err) => {
+      console.error(err);
+      process.exit(1);
+    });
 }

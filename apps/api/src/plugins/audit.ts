@@ -10,6 +10,7 @@ import fp from "fastify-plugin";
 import { AuditLogger } from "@emr/audit";
 import type { FastifyInstance } from "fastify";
 import type { AuditEvent } from "@emr/audit";
+import type { Prisma } from "@prisma/client";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -29,7 +30,7 @@ export const auditPlugin = fp(async (fastify: FastifyInstance) => {
         resourceType: event.resourceType,
         resourceId: event.resourceId ?? null,
         phiAccessed: event.phiAccessed,
-        metadata: event.metadata ?? {},
+        metadata: (event.metadata ?? {}) as Prisma.InputJsonObject,
       },
     });
   };
